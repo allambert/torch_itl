@@ -7,6 +7,7 @@ from torch_itl.losses import (
     Pinball,
     Square,
     box_envelope,
+    envelope,
 )
 
 D = torch.float64
@@ -40,6 +41,70 @@ def test_smoothing_is_a_moreau_envelope():
     torch.testing.assert_close(
         box_envelope(r, lo, hi, kappa), brute, atol=1e-8, rtol=0
     )
+
+
+def huber(r, kappa):
+    """The paper's psi_1^kappa."""
+    return torch.where(
+        r.abs() <= kappa, r**2 / (2 * kappa), r.abs() - kappa / 2
+    )
+
+
+def test_asymmetric_envelope_against_brute_force():
+    r = torch.linspace(-2, 2, 41, dtype=D)
+    lo, hi, k_neg, k_pos = -0.3, 0.7, 0.4, 1.5
+    a = torch.linspace(lo, hi, 100_001, dtype=D)
+    curv = torch.where(a > 0, k_pos, k_neg)
+    brute = (r[:, None] * a[None, :] - curv * a**2 / 2).max(1).values
+    torch.testing.assert_close(
+        envelope(r, lo, hi, k_neg, k_pos), brute, atol=1e-8, rtol=0
+    )
+
+
+@pytest.mark.parametrize("kappa", [0.0, 0.3, 50.0])
+def test_smoothed_pinball_is_the_papers(kappa):
+    thetas = torch.tensor([[0.1], [0.5], [0.8]], dtype=D)
+    y = torch.linspace(-3, 3, 31, dtype=D)[:, None]
+    pred = torch.zeros(31, 3, 1, dtype=D)
+    r, tau = y, thetas[:, 0][None, :]
+    weight = torch.where(r < 0, 1 - tau, tau)
+    expected = weight * (huber(r, kappa) if kappa else r.abs())
+    torch.testing.assert_close(Pinball(kappa)(thetas, y, pred), expected)
+
+
+@pytest.mark.parametrize("kappa", [0.0, 0.3])
+def test_smoothed_hinge_is_the_papers(kappa):
+    thetas = torch.tensor([[-0.5], [0.5]], dtype=D)
+    y = torch.tensor([1.0, -1.0] * 10, dtype=D)[:, None]
+    pred = torch.linspace(-2, 2, 20, dtype=D)[:, None, None].expand(-1, 2, 1)
+    p = 1 - y * pred[..., 0]
+    tau = (thetas[:, 0][None, :] + 1) / 2
+    c = torch.where(y > 0, tau, 1 - tau)
+    if kappa:
+        psi = torch.where(
+            p <= kappa, p.clamp_min(0) ** 2 / (2 * kappa), p - kappa / 2
+        )
+    else:
+        psi = p.clamp_min(0)
+    torch.testing.assert_close(
+        CostSensitiveHinge(kappa)(thetas, y, pred), c * psi
+    )
+
+
+@pytest.mark.parametrize(
+    "loss", [Pinball(0.1), Expectile(), CostSensitiveHinge()]
+)
+def test_task_dependent_targets(loss):
+    y = torch.tensor([[1.0], [-1.0], [1.0]], dtype=D)
+    per_task = y[:, None, :].expand(3, 2, 1).clone()
+    per_task[:, 1] *= -1
+    pred = torch.full((3, 2, 1), 0.2, dtype=D)
+    out = loss(THETAS, per_task, pred)
+    assert out.shape == (3, 2)
+    torch.testing.assert_close(out[:, :1], loss(THETAS[:1], y, pred[:, :1]))
+    torch.testing.assert_close(out[:, 1:], loss(THETAS[1:], -y, pred[:, 1:]))
+    with pytest.raises(ValueError, match="do not match"):
+        loss(THETAS, per_task[:, :1], pred)
 
 
 def test_expectile():

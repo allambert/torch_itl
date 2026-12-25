@@ -6,11 +6,7 @@ import torch
 
 from torch_itl._scalar import ScalarITL
 from torch_itl.kernels import Gaussian, Kernel
-from torch_itl.losses import (
-    CostSensitiveHinge,
-    box_envelope,
-    cost_sensitive_weights,
-)
+from torch_itl.losses import CostSensitiveHinge, cost_sensitive_weights
 from torch_itl.sampling import Grid, Sampler
 
 
@@ -88,9 +84,13 @@ class CostSensitiveClassifier(ScalarITL):
         zero = torch.zeros_like(cap)
         return torch.where(pos, zero, -cap), torch.where(pos, cap, zero)
 
-    def _local_loss(self, y, values, thetas):
+    def _value_curvature(self, y, thetas, weights):
+        # |C| = (w / n) a with a in [0, c], smoothed by kappa a^2 / (2 c)
         c = cost_sensitive_weights(thetas, y)
-        return box_envelope(1 - y * values, torch.zeros_like(c), c, self.kappa)
+        if self.kappa == 0:
+            return torch.zeros_like(c), torch.zeros_like(c)
+        d = self.kappa * y.shape[0] / (c * weights[None, :])
+        return d, d
 
     def predict(self, X, thetas=None) -> torch.Tensor:
         """Labels in {-1, 1}, shape ``(n', m'')``."""

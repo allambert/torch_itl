@@ -162,6 +162,10 @@ class Fixed(Sampler):
             weights = torch.as_tensor(self.weights, dtype=dtype, device=device)
             if weights.shape != (m,):
                 raise ValueError("weights must have shape (m,)")
+            if not bool((weights > 0).all()):
+                raise ValueError(
+                    "weights must be positive (drop the anchors of weight 0)"
+                )
             if not math.isclose(float(weights.sum()), 1.0, rel_tol=1e-9):
                 raise ValueError("weights must sum to one")
         return thetas, weights
@@ -175,3 +179,11 @@ def as_sampler(sampler: Sampler | torch.Tensor) -> Sampler:
     if isinstance(sampler, Sampler):
         return sampler
     return Fixed(sampler)
+
+
+def draw(sampler: Sampler | torch.Tensor, dtype=torch.float64, device=None):
+    """Sample anchors and check that their weights are positive."""
+    thetas, weights = as_sampler(sampler).sample(dtype, device)
+    if not bool(((weights > 0) & torch.isfinite(weights)).all()):
+        raise ValueError("the sampler returned non-positive weights")
+    return thetas, weights

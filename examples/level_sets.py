@@ -48,12 +48,16 @@ def main():
     axes[1].plot(thetas, thetas, "k--", label="$\\theta$")
     axes[1].plot(
         thetas,
-        outlier_fraction(model.decision_function(X, thetas)),
+        outlier_fraction(
+            model.decision_function(X, thetas), model.margin_tol_
+        ),
         label="train",
     )
     axes[1].plot(
         thetas,
-        outlier_fraction(model.decision_function(X_test, thetas)),
+        outlier_fraction(
+            model.decision_function(X_test, thetas), model.margin_tol_
+        ),
         label="test",
     )
     axes[1].set_xlabel("$\\theta$")

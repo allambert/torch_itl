@@ -65,7 +65,7 @@ Building blocks:
 |---|---|
 | `torch_itl.kernels` | `Gaussian`, `Laplacian`, `Linear`, `Constant`, `Indicator`, with `d1`, `d2`, `d12` derivative Grams (closed form for `Gaussian`, autograd otherwise) |
 | `torch_itl.sampling` | quadratures on `Θ`: `Grid` (midpoints), `GaussLegendre`, `Sobol`, `MonteCarlo`, `Fixed` |
-| `torch_itl.losses` | `Pinball`, `Expectile`, `CostSensitiveHinge`, `Square`; `kappa > 0` smooths them (Moreau envelope) |
+| `torch_itl.losses` | `Pinball`, `Expectile`, `CostSensitiveHinge`, `Square`; `kappa > 0` smooths them as in the paper (`|θ − 1{r<0}| ψ₁^κ(r)` for the pinball loss: M-quantiles, from quantiles at `κ → 0` to expectiles at `κ → ∞`) |
 | `torch_itl.penalties` | `NonCrossing`: the paper's penalty on `-(d/dθ) h` |
 | `torch_itl.datasets` | `sine_quantile` (+ its true quantiles), `two_moons`, `circles`, `gaussian_mixture` |
 | `torch_itl.metrics` | `pinball_loss`, `crossing_loss`, `cost_sensitive_errors`, `outlier_fraction` |
@@ -109,11 +109,15 @@ outside the data range.
 
 ### Special cases
 
-- Joint Quantile Regression (Sangnier et al., 2016):
-  `QuantileRegressor(..., sampler=Fixed(levels), kernel_b=Indicator())`.
 - Independent quantile regressions: `kernel_theta=Indicator()`.
-- q-OCSVM (Glazer et al., 2013):
+- Joint Quantile Regression (Sangnier et al., 2016), approximately:
+  `QuantileRegressor(..., sampler=Fixed(levels), kernel_b=Indicator())`.
+- q-OCSVM (Glazer et al., 2013), approximately:
   `LevelSetEstimator(..., kernel_theta=Constant(), kernel_b=Indicator())`.
+
+The last two are approximate because their offsets are free in the original
+methods, while here they are penalized (by `lbda_b`, resp. `lbda`): a small
+weight gets close to them.
 
 ## Solvers
 
@@ -123,12 +127,18 @@ outside the data range.
   eigendecompositions of `K_X` and `M` (and a `q × q` Woodbury correction for
   the bias), so `ρ` adapts for free. Non-smooth losses (`kappa=0`) and hard
   constraints are handled exactly, and the duality gap certifies the
-  solution.
+  solution (with hard constraints, the violation is checked separately,
+  since the gap bounds nothing at an infeasible point). These problems are
+  conditioned like `1/λ`, so the dual solvers work in float64 whatever the
+  input dtype (on the CPU for MPS tensors), and return predictions in the
+  dtype and on the device of their inputs.
 - **Primal.** L-BFGS in whitened coordinates (the RKHS norm becomes the
-  Euclidean norm of the variables), for any differentiable loss.
+  Euclidean norm of the variables), for any differentiable loss. It can stop
+  early on a non-smooth objective without noticing, so the scalar
+  estimators warn when it is used with `kappa=0`.
 
-For quantile and cost-sensitive problems, both solvers reach the same
-solution (tested).
+For smoothed quantile and cost-sensitive problems, both solvers reach the
+same solution (tested).
 
 ## Examples
 

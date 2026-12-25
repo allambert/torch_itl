@@ -6,7 +6,7 @@ import torch
 
 from torch_itl._scalar import ScalarITL
 from torch_itl.kernels import Gaussian, Kernel
-from torch_itl.losses import Pinball, box_envelope
+from torch_itl.losses import Pinball, pinball_curvatures
 from torch_itl.sampling import Grid, Sampler
 
 
@@ -34,8 +34,9 @@ class QuantileRegressor(ScalarITL):
 
     Special cases: ``kernel_theta=Indicator()`` gives independent quantile
     regressions at the anchors; ``kernel_b=Indicator()`` with
-    ``sampler=Fixed(levels)`` gives Joint Quantile Regression (Sangnier et
-    al., 2016).
+    ``sampler=Fixed(levels)`` approximates Joint Quantile Regression
+    (Sangnier et al., 2016), whose offsets are free while here they are
+    penalized by ``lbda_b`` (take it small).
 
     Args:
         kernel_x: Kernel on inputs.
@@ -49,15 +50,20 @@ class QuantileRegressor(ScalarITL):
         constraint_sampler: Derivative anchors; ``None`` reuses the loss
             anchors.
         constraint_inputs: Extra inputs ``(n_c, p)`` where monotonicity is
-            also imposed (dual solver only), e.g. a grid covering the input
-            domain: without them, quantiles may still cross away from the
-            training inputs. The penalty is then averaged over the
-            ``n + n_c`` constraint inputs.
-        kappa: Smoothing of the pinball loss.
+            also imposed (dual solver, with ``monotone`` set), e.g. a grid
+            covering the input domain: without them, quantiles may still
+            cross away from the training inputs. The penalty is then
+            averaged over the ``n + n_c`` constraint inputs.
+        kappa: Smoothing of the pinball loss, as in the paper:
+            ``|tau - 1{r < 0}| psi_1^kappa(r)``. Its minimizers go from the
+            quantiles (``kappa -> 0``) to the expectiles (large ``kappa``).
         kappa_nc: Smoothing of the non-crossing penalty.
         solver: ``"dual"`` (default) or ``"primal"`` (L-BFGS, no hard
             constraints).
-        max_iter: Maximum number of iterations.
+        max_iter: Maximum number of iterations. With hard constraints, the
+            solver stops once ``(d/dtau) h >= -1e-5 max(|y|, 1)`` at the
+            constraint points (and the gap is reached); very small ``lbda``
+            may need more iterations than the default.
         tol: Relative duality gap (dual, default ``1e-8``) or gradient
             tolerance (primal, default ``1e-9``).
     """
@@ -112,9 +118,11 @@ class QuantileRegressor(ScalarITL):
         scale = weights[None, :] / n
         return scale * (tau - 1), scale * tau
 
-    def _local_loss(self, y, values, thetas):
-        tau = thetas[:, 0][None, :]
-        return box_envelope(y - values, tau - 1, tau, self.kappa)
+    def _value_curvature(self, y, thetas, weights):
+        # dual variables C = (w / n) a, with a the multipliers of the loss
+        k_neg, k_pos = pinball_curvatures(thetas, self.kappa)
+        scale = weights[None, :] / y.shape[0]
+        return k_neg / scale, k_pos / scale
 
     def predict(self, X, thetas=None) -> torch.Tensor:
         """Conditional quantiles ``q(x, tau)``, shape ``(n', m'')``.

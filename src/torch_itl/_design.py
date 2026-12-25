@@ -18,6 +18,28 @@ def as_inputs(X: torch.Tensor) -> torch.Tensor:
     return X
 
 
+def working(t: torch.Tensor) -> torch.Tensor:
+    """``t`` in the working precision of the dual solvers: float64.
+
+    Their problems are conditioned like ``1 / lbda``, which float32 cannot
+    resolve at the usual ``lbda``. Devices without float64 (MPS) fall back to
+    the CPU.
+    """
+    device = t.device if t.device.type != "mps" else torch.device("cpu")
+    return t.to(device=device, dtype=torch.float64)
+
+
+def evaluate(fn, reference: torch.Tensor, X, thetas):
+    """``fn(X, thetas)`` in the dtype and device of ``reference``, the result
+    returned in those of ``X``."""
+    X = as_inputs(X)
+    to_ref = dict(dtype=reference.dtype, device=reference.device)
+    thetas = torch.as_tensor(thetas).to(**to_ref)
+    with torch.no_grad():
+        out = fn(X.to(**to_ref), thetas)
+    return out.to(dtype=X.dtype, device=X.device)
+
+
 def as_targets(y: torch.Tensor, n: int) -> tuple[torch.Tensor, bool]:
     """Targets as ``(n, d)`` or ``(n, m, d)``; flag for originally 1D ``y``."""
     if not isinstance(y, torch.Tensor):

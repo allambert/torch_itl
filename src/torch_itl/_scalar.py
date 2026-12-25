@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import math
+import warnings
+
 import torch
 
-from torch_itl._design import Design, as_inputs
+from torch_itl._design import Design, as_inputs, evaluate, working
 from torch_itl._dual import solve_box_dual
 from torch_itl.estimator import ITLEstimator, derivative_anchors
-from torch_itl.losses import box_envelope
 from torch_itl.model import ITLModel
 from torch_itl.penalties import NonCrossing
-from torch_itl.sampling import as_sampler
+from torch_itl.sampling import draw
 
 MONOTONE = (None, "penalty", "hard")
 
@@ -20,9 +22,10 @@ class ScalarITL:
     ``max_{a in box} a (y - h)``-like form, and an optional monotonicity
     term in ``theta``.
 
-    Subclasses define ``_loss`` (for the primal), ``_value_box`` (the dual box
-    of the loss multipliers), ``_local_loss`` (for the duality gap) and
-    ``_check_targets``.
+    Subclasses define ``_loss`` (the loss object, used by both solvers),
+    ``_value_box`` and ``_value_curvature`` (the dual box of the loss
+    multipliers and the curvatures of the smoothing, on each side of zero),
+    and ``_check_targets``.
     """
 
     def __init__(
@@ -66,7 +69,7 @@ class ScalarITL:
     def _value_box(self, y, thetas, weights):
         raise NotImplementedError
 
-    def _local_loss(self, y, values, thetas):
+    def _value_curvature(self, y, thetas, weights):
         raise NotImplementedError
 
     def _check_targets(self, y):
@@ -88,6 +91,11 @@ class ScalarITL:
             )
         if self.solver == "primal" and self.constraint_inputs is not None:
             raise ValueError("constraint_inputs need solver='dual'")
+        if self.constraint_inputs is not None and not self._penalties():
+            raise ValueError(
+                "constraint_inputs only carry monotonicity terms: they need "
+                "monotone='hard', or monotone='penalty' with lbda_nc > 0"
+            )
 
     @property
     def _tol(self):
@@ -119,9 +127,17 @@ class ScalarITL:
         self._check_targets(y)
         if self.solver == "primal":
             return self._fit_primal(X, y)
-        return self._fit_dual(X, y[:, None])
+        return self._fit_dual(working(X), working(y)[:, None])
 
     def _fit_primal(self, X, y):
+        if self.kappa == 0 or (self.monotone and self.kappa_nc == 0):
+            warnings.warn(
+                "the primal solver (L-BFGS) can stop early on a non-smooth "
+                "objective without noticing; use kappa > 0 (and "
+                "kappa_nc > 0), or solver='dual'",
+                UserWarning,
+                stacklevel=3,
+            )
         est = ITLEstimator(
             self.kernel_x,
             self.kernel_theta,
@@ -141,7 +157,7 @@ class ScalarITL:
         return self
 
     def _dual_problem(self, y, thetas, weights, thetas_d, weights_d, n_extra):
-        """Linear term, box and smoothing of the dual, and the primal terms.
+        """Linear term, box and smoothing of the dual, and the primal.
 
         Rows ``n:`` of the design are extra constraint inputs: they carry no
         loss (their value multipliers are boxed to zero), only derivative
@@ -149,13 +165,15 @@ class ScalarITL:
         """
         n, m = y.shape[0], thetas.shape[0]
         lo_v, hi_v = self._value_box(y, thetas, weights)
-        diag_v = torch.full_like(lo_v, self.kappa) * n / weights[None, :]
-        lin_v = y.expand(n, m)
+        d_neg, d_pos = (
+            d.expand(n, m) for d in self._value_curvature(y, thetas, weights)
+        )
         pad = y.new_zeros(n_extra, m)
+        lin = [torch.cat([y.expand(n, m), pad])]
         lo = [torch.cat([lo_v, pad])]
         hi = [torch.cat([hi_v, pad])]
-        diag = [torch.cat([diag_v, pad])]
-        lin = [torch.cat([lin_v, pad])]
+        diag_neg = [torch.cat([d_neg, pad])]
+        diag_pos = [torch.cat([d_pos, pad])]
         n_c = n + n_extra  # rows carrying derivative terms
         penalties = self._penalties()
         if penalties:
@@ -163,37 +181,36 @@ class ScalarITL:
             zero = y.new_zeros(n_c, md)
             lo.append(zero)
             lin.append(zero)
+            diag_neg.append(zero)
             if self.monotone == "hard":
                 hi.append(torch.full_like(zero, torch.inf))
-                diag.append(zero)
+                diag_pos.append(zero)
             else:
                 cap = self.lbda_nc * weights_d[None, :] / n_c
                 hi.append(cap.expand(n_c, md))
-                diag.append(
-                    (self.kappa_nc * n_c / (self.lbda_nc * weights_d))[
-                        None, :
-                    ].expand(n_c, md)
-                )
+                diag_pos.append((self.kappa_nc / cap).expand(n_c, md))
+        loss = self._loss()
 
-        def primal_terms(outputs, coef):
+        def primal(outputs, coef):
             values, deriv = outputs[:n, :m], outputs[:, m:]
-            local = self._local_loss(y, values, thetas)
-            data = (local * weights[None, :]).sum() / n
+            local = loss(thetas, y, values[..., None])
+            obj = (local * weights[None, :]).sum() / n
+            obj = obj + (outputs * coef).sum() / 2  # the RKHS norms
             violation = 0.0
             if penalties and self.monotone == "penalty":
-                zero = torch.zeros_like(deriv)
-                pen = box_envelope(-deriv, zero, zero + 1, self.kappa_nc)
-                data = data + self.lbda_nc * (pen * weights_d).sum() / n_c
+                # averaged over the n_c rows carrying derivative terms
+                obj = obj + penalties[0](thetas_d, weights_d, deriv[..., None])
             elif penalties:
                 violation = float((-deriv).clamp_min(0).max())
-            return data, violation
+            return obj, violation
 
         cat = lambda parts: torch.cat(parts, dim=1)  # noqa: E731
-        return cat(lin), cat(lo), cat(hi), cat(diag), primal_terms
+        diag = (cat(diag_neg), cat(diag_pos))
+        return cat(lin), cat(lo), cat(hi), diag, primal
 
     def _fit_dual(self, X, y):
         dtype, device = X.dtype, X.device
-        thetas, weights = as_sampler(self.sampler).sample(dtype, device)
+        thetas, weights = draw(self.sampler, dtype, device)
         if thetas.shape[1] != 1:
             raise ValueError("the dual solver needs a 1D hyperparameter space")
         thetas_d, weights_d = derivative_anchors(
@@ -201,8 +218,8 @@ class ScalarITL:
         )
         X_all, n_extra = X, 0
         if thetas_d is not None and self.constraint_inputs is not None:
-            X_c = as_inputs(self.constraint_inputs).to(dtype=dtype)
-            X_all, n_extra = torch.cat([X, X_c.to(device)]), X_c.shape[0]
+            X_c = as_inputs(self.constraint_inputs).to(X)
+            X_all, n_extra = torch.cat([X, X_c]), X_c.shape[0]
         design = Design(
             self.kernel_x,
             self.kernel_theta,
@@ -211,9 +228,13 @@ class ScalarITL:
             thetas_d,
             self.kernel_b,
         )
-        lin, lo, hi, diag, primal_terms = self._dual_problem(
+        lin, lo, hi, diag, primal = self._dual_problem(
             y, thetas, weights, thetas_d, weights_d, n_extra
         )
+        constraint_tol = math.inf
+        if self.monotone == "hard":
+            # (d/dtheta) h >= -constraint_tol, in units of y per unit theta.
+            constraint_tol = 1e-5 * max(float(y.abs().max()), 1.0)
         res = solve_box_dual(
             design,
             self.lbda,
@@ -222,9 +243,10 @@ class ScalarITL:
             lo,
             hi,
             diag,
-            primal_terms,
+            primal,
             max_iter=self.max_iter,
             tol=self._tol,
+            constraint_tol=constraint_tol,
         )
         coef_b = None
         if self.kernel_b is not None:
@@ -253,15 +275,18 @@ class ScalarITL:
             raise RuntimeError("call fit before predict")
 
     def decision_function(self, X, thetas=None) -> torch.Tensor:
-        """``h(x)(theta)``, shape ``(n', m'')``; anchors by default."""
+        """``h(x)(theta)``, shape ``(n', m'')``; anchors by default.
+
+        Returned in the dtype and on the device of ``X``.
+        """
         self._check_fitted()
         thetas = self.thetas_ if thetas is None else thetas
-        with torch.no_grad():
-            return self.model_(as_inputs(X), thetas)[..., 0]
+        ref = self.model_.x_train
+        return evaluate(self.model_, ref, X, thetas)[..., 0]
 
     def predict_dtheta(self, X, thetas=None) -> torch.Tensor:
         """``(d/dtheta) h(x)(theta)``, shape ``(n', m'')``."""
         self._check_fitted()
         thetas = self.thetas_ if thetas is None else thetas
-        with torch.no_grad():
-            return self.model_.dtheta(as_inputs(X), thetas)[..., 0]
+        ref = self.model_.x_train
+        return evaluate(self.model_.dtheta, ref, X, thetas)[..., 0]

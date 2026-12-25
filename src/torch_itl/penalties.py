@@ -23,7 +23,7 @@ class NonCrossing:
 
     ``lbda_nc / n sum_{i, l} w'_l |-(d/dtheta) h(x_i)(s_l)|_+``, summed over
     output coordinates. With ``kappa > 0``, the positive part is replaced by
-    its Moreau envelope.
+    the paper's ``psi_+^kappa``, quadratic on ``[0, kappa]``.
 
     Args:
         lbda_nc: Weight of the penalty.

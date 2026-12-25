@@ -37,13 +37,15 @@ def crossing_rate(pred) -> torch.Tensor:
     return (pred[:, :-1] > pred[:, 1:]).to(pred.dtype).mean()
 
 
-def outlier_fraction(scores) -> torch.Tensor:
-    """Fraction of negative scores per task, shape ``(m,)``.
+def outlier_fraction(scores, tol: float = 0.0) -> torch.Tensor:
+    """Fraction of scores below ``-tol`` per task, shape ``(m,)``.
 
-    For :class:`torch_itl.LevelSetEstimator` on its training data, this is
-    close to the requested proportions ``theta``.
+    For :class:`torch_itl.LevelSetEstimator` on its training data, with
+    ``tol=model.margin_tol_`` (margin points have scores that are noise
+    around zero), this is at most the requested proportions ``theta``, up
+    to ``O(lbda)``.
     """
-    return (scores < 0).to(scores.dtype).mean(0)
+    return (scores < -tol).to(scores.dtype).mean(0)
 
 
 def cost_sensitive_errors(y, pred) -> tuple[torch.Tensor, torch.Tensor]:

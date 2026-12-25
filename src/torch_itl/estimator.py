@@ -16,7 +16,7 @@ from torch_itl._design import (
 )
 from torch_itl.kernels import Kernel
 from torch_itl.model import ITLModel, psd_sqrt
-from torch_itl.sampling import Sampler, as_sampler
+from torch_itl.sampling import Sampler, draw
 
 Loss = Callable[[torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor]
 
@@ -64,7 +64,7 @@ def derivative_anchors(penalties, thetas, weights, dtype, device):
     (sampler,) = samplers.values()
     if sampler is None:
         return thetas, weights
-    thetas_d, weights_d = as_sampler(sampler).sample(dtype, device)
+    thetas_d, weights_d = draw(sampler, dtype, device)
     if thetas_d.shape[1] != 1:
         raise ValueError("derivative penalties need a 1D hyperparameter space")
     return thetas_d, weights_d
@@ -157,7 +157,7 @@ class ITLEstimator:
         d = self.output_dim or y.shape[-1]
         lbda_b = self.lbda if self.lbda_b is None else self.lbda_b
 
-        thetas, weights = as_sampler(self.sampler).sample(dtype, device)
+        thetas, weights = draw(self.sampler, dtype, device)
         if y.ndim == 3 and y.shape[1] != thetas.shape[0]:
             raise ValueError("y of shape (n, m, d) needs m anchors")
         thetas_d, weights_d = derivative_anchors(
@@ -200,7 +200,13 @@ class ITLEstimator:
 
         def objective():
             pred, dpred = outputs()
-            risk = (self.loss(thetas, y, pred) * weights[None, :]).sum() / n
+            local = self.loss(thetas, y, pred)
+            if local.shape != (n, m):
+                raise ValueError(
+                    f"the loss returned shape {tuple(local.shape)}, expected "
+                    f"(n, m) = {(n, m)}"
+                )
+            risk = (local * weights[None, :]).sum() / n
             obj = risk + self.lbda / 2 * (z**2).sum()
             if right_b is not None:
                 obj = obj + lbda_b / 2 * (z_b**2).sum()

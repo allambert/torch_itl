@@ -97,6 +97,8 @@ def test_sampler_validation():
         GaussLegendre([0, 0], [1, 1], 3).sample()
     with pytest.raises(ValueError, match="shape"):
         Fixed([0.1, 0.5], weights=[1.0]).sample()
+    with pytest.raises(ValueError, match="positive"):
+        Fixed([0.1, 0.5, 0.9], weights=[0.5, 0.5, 0.0]).sample()
     with pytest.raises(NotImplementedError):
         Sampler().sample()
 
@@ -161,6 +163,34 @@ def test_estimator_validation():
         )
     with pytest.raises(ValueError):
         NonCrossing(-1.0)
+
+
+class ZeroWeight(Sampler):
+    def sample(self, dtype=torch.float64, device=None):
+        thetas = torch.tensor([[0.2], [0.8]], dtype=dtype, device=device)
+        return thetas, torch.tensor([1.0, 0.0], dtype=dtype, device=device)
+
+
+def test_zero_weights_are_rejected():
+    for est in (
+        QuantileRegressor(Gaussian(1.0), sampler=ZeroWeight()),
+        CostSensitiveClassifier(Gaussian(1.0), sampler=ZeroWeight()),
+        ITLEstimator(Gaussian(1.0), Gaussian(1.0), Square(), ZeroWeight()),
+    ):
+        with pytest.raises(ValueError, match="non-positive"):
+            est.fit(X, torch.sign(Y - 0.5))
+    with pytest.raises(ValueError, match="non-positive"):
+        LevelSetEstimator(Gaussian(1.0), sampler=ZeroWeight()).fit(X)
+
+
+def test_loss_with_wrong_shape_is_rejected():
+    def broadcasting(thetas, y, pred):
+        return y[:, :, None] - pred[..., 0]  # (n, n, m)
+
+    with pytest.raises(ValueError, match="expected"):
+        ITLEstimator(
+            Gaussian(1.0), Gaussian(1.0), broadcasting, Grid(0, 1, 3)
+        ).fit(X, Y)
 
 
 def test_estimator_warns_when_out_of_iterations():
