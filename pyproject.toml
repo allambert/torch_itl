@@ -1,0 +1,64 @@
+[project]
+name = "torch-itl"
+version = "0.2.0.dev0"
+description = "Infinite Task Learning in vector-valued RKHSs, in PyTorch"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Alex Lambert" }]
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.2",
+]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.urls]
+Repository = "https://github.com/allambert/torch_itl"
+
+[project.optional-dependencies]
+examples = [
+    "matplotlib>=3.8",
+]
+
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "pre-commit>=4.2.0",
+    "ruff>=0.12.1",
+    "pytest>=8",
+    "matplotlib>=3.8",
+]
+
+# Development environment only (not part of the published package metadata):
+# on Linux and Windows, use CPU-only torch wheels so that `uv sync` and CI do
+# not download the CUDA libraries. macOS wheels come from PyPI.
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform != 'darwin'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/torch_itl"]
+
+[tool.ruff]
+line-length = 79
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.isort]
+force-sort-within-sections = true
+known-local-folder = ["_common"]
