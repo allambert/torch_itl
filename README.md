@@ -1,5 +1,8 @@
 # torch_itl
 
+[![CI](https://github.com/allambert/torch_itl/actions/workflows/ci.yml/badge.svg)](https://github.com/allambert/torch_itl/actions/workflows/ci.yml)
+[![codecov](https://codecov.io/gh/allambert/torch_itl/graph/badge.svg)](https://codecov.io/gh/allambert/torch_itl)
+
 Infinite Task Learning in vector-valued RKHSs, in PyTorch.
 
 `torch_itl` implements the methods of
