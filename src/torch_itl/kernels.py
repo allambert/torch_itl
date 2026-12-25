@@ -90,17 +90,25 @@ class Kernel:
         s, t = _scalar_pair(t1, t2)
         s = s[:, None].expand(-1, t.shape[0]).detach().requires_grad_(True)
         t = t[None, :].expand(s.shape[0], -1).detach().requires_grad_(True)
+        zero = torch.zeros_like(s)
+
+        def grad(out, wrt, create_graph=False):
+            # A kernel that does not depend on an argument has zero derivative
+            # there; autograd reports it as an unused input (or no graph).
+            if not out.requires_grad:
+                return zero
+            (g,) = torch.autograd.grad(
+                out.sum(), wrt, create_graph=create_graph, allow_unused=True
+            )
+            return zero if g is None else g
+
         with torch.enable_grad():
             k = self.pointwise(s, t)
             if order == "1":
-                (g,) = torch.autograd.grad(k.sum(), s)
-                return g
+                return grad(k, s).detach()
             if order == "2":
-                (g,) = torch.autograd.grad(k.sum(), t)
-                return g
-            (g,) = torch.autograd.grad(k.sum(), t, create_graph=True)
-            (gg,) = torch.autograd.grad(g.sum(), s)
-            return gg
+                return grad(k, t).detach()
+            return grad(grad(k, t, create_graph=True), s).detach()
 
     def d1(
         self, t1: torch.Tensor, t2: torch.Tensor | None = None

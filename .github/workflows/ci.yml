@@ -33,5 +33,5 @@ jobs:
           enable-cache: true
           python-version: ${{ matrix.python-version }}
       - run: uv sync --locked
-      - run: uv run pytest
+      - run: uv run pytest --cov
       - run: uv run python examples/quantile_sine.py --quick --no-show

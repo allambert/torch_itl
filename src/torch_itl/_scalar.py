@@ -20,14 +20,10 @@ class ScalarITL:
     ``max_{a in box} a (y - h)``-like form, and an optional monotonicity
     term in ``theta``.
 
-    ``_dual_method`` selects the dual solver (``"admm"`` or ``"fista"``).
-
     Subclasses define ``_loss`` (for the primal), ``_value_box`` (the dual box
     of the loss multipliers), ``_local_loss`` (for the duality gap) and
     ``_check_targets``.
     """
-
-    _dual_method = "admm"
 
     def __init__(
         self,
@@ -229,7 +225,6 @@ class ScalarITL:
             primal_terms,
             max_iter=self.max_iter,
             tol=self._tol,
-            method=self._dual_method,
         )
         coef_b = None
         if self.kernel_b is not None:

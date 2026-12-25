@@ -34,6 +34,7 @@ dev = [
     "ruff>=0.12.1",
     "pytest>=8",
     "matplotlib>=3.8",
+    "pytest-cov>=6",
 ]
 
 # Development environment only (not part of the published package metadata):
@@ -49,6 +50,15 @@ explicit = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.coverage.run]
+source = ["torch_itl"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+fail_under = 95
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/torch_itl"]

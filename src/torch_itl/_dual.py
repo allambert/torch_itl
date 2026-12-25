@@ -17,17 +17,13 @@ derivatives ``(d/dtheta) h(x_i)(s_l)`` (last ``m'`` columns), with primal
 coefficients ``C / lbda`` and bias coefficients ``(1^T C) / lbda_b``. This
 gives the duality gap at no extra cost.
 
-Two solvers are available:
-
-- ``"admm"`` (default): ADMM splitting the quadratic form from the box and the
-  smoothing. The step ``(G + rho I)^{-1}`` is exact and cheap thanks to the
-  eigendecompositions of ``K_X`` and ``M`` (plus a ``q x q`` Woodbury
-  correction for the bias), so ``rho`` can be adapted for free; this is
-  OSQP's scheme specialized to Kronecker structure.
-- ``"fista"``: FISTA with adaptive restart after a diagonal (Jacobi)
-  rescaling, with the step from the exact Lipschitz constant. Cheaper per
-  iteration but sensitive to the conditioning of ``G``, hence to small
-  ``lbda``.
+The solver is ADMM, splitting the quadratic form from the box and the
+smoothing. The step ``(G + rho I)^{-1}`` is exact and cheap thanks to the
+eigendecompositions of ``K_X`` and ``M`` (plus a ``q x q`` Woodbury correction
+for the bias), so ``rho`` can be adapted for free: this is OSQP's scheme
+specialized to Kronecker structure. Unlike first-order methods on the dual
+(FISTA, even with diagonal rescaling), it is robust to the conditioning of
+``G``, hence to small ``lbda`` and to hard constraints.
 """
 
 from __future__ import annotations
@@ -54,23 +50,9 @@ class DualResult:
     converged: bool
 
 
-def _jacobi(gram: torch.Tensor) -> torch.Tensor:
-    """``diag(gram)^{-1/2}``, guarded against zero diagonal entries."""
-    d = torch.diagonal(gram)
-    return d.clamp_min(1e-12 * float(d.max())).rsqrt()
-
-
 def gram_operator(design: Design, lbda: float, lbda_b: float | None):
-    """``G`` and the Jacobi scaling ``s`` (``n x q``) of the dual variables.
-
-    The scaling is a Kronecker product ``s_x s_M^T`` of the inverse square
-    roots of the diagonals of ``K_X`` and ``M``: it equalizes the blocks of
-    value and derivative anchors, whose scales differ (``(d12 k)(s, s)`` is
-    ``2 gamma`` for a Gaussian kernel), while keeping a box constraint a box
-    and the Lipschitz constant of the scaled problem exactly computable.
-    """
+    """The map ``C -> G(C)``."""
     kx, mt, mb = design.k_x, design.m_theta, design.m_b
-    sx, sm = _jacobi(kx), _jacobi(mt)
 
     def apply(c: torch.Tensor) -> torch.Tensor:
         out = kx @ c @ mt / lbda
@@ -78,13 +60,7 @@ def gram_operator(design: Design, lbda: float, lbda_b: float | None):
             out = out + (c.sum(0, keepdim=True) @ mb) / lbda_b
         return out
 
-    def top(a: torch.Tensor, s: torch.Tensor) -> float:
-        return float(torch.linalg.eigvalsh(s[:, None] * a * s[None, :]).max())
-
-    lip = top(kx, sx) * top(mt, sm) / lbda
-    if mb is not None:
-        lip += float((sx**2).sum()) * top(mb, sm) / lbda_b
-    return apply, sx[:, None] * sm[None, :], lip
+    return apply
 
 
 class KroneckerSolver:
@@ -156,29 +132,6 @@ class _Certificate:
         )
 
 
-def _fista(apply, scale, lip, linear, lo, hi, diag, cert, max_iter, every):
-    step = 1.0 / (lip + float((diag * scale**2).max()))
-    # Projected gradient in the scaled variables, written in the original
-    # ones, with restarts measured in the metric of the scaled problem.
-    metric = step * scale**2
-    x = torch.zeros_like(linear).clamp(lo, hi)
-    y, t = x, 1.0
-    for n_iter in range(1, max_iter + 1):
-        grad = apply(y) + diag * y - linear
-        x_new = (y - metric * grad).clamp(lo, hi)
-        if ((y - x_new) * (x_new - x) / scale**2).sum() > 0:
-            # Adaptive restart (O'Donoghue and Candes, 2015).
-            t, y = 1.0, x
-            grad = apply(y) + diag * y - linear
-            x_new = (y - metric * grad).clamp(lo, hi)
-        t_new = (1 + math.sqrt(1 + 4 * t**2)) / 2
-        y = x_new + (t - 1) / t_new * (x_new - x)
-        x, t = x_new, t_new
-        if (n_iter % every == 0 or n_iter == max_iter) and cert.check(x):
-            return x, n_iter, True
-    return x, max_iter, False
-
-
 def _admm(solver, linear, lo, hi, diag, cert, max_iter, every):
     rho = float(solver.lam.max()) * 1e-3 + 1e-12
     solver.set_rho(rho)
@@ -223,7 +176,6 @@ def solve_box_dual(
     ],
     max_iter: int,
     tol: float,
-    method: str = "admm",
     check_every: int = 10,
     constant: float = 0.0,
 ) -> DualResult:
@@ -236,31 +188,15 @@ def solve_box_dual(
     Stops when the relative duality gap is below ``tol`` and the violation of
     hard constraints is below ``sqrt(tol)`` times the scale of the outputs.
     """
-    apply, scale, lip = gram_operator(design, lbda, lbda_b)
+    apply = gram_operator(design, lbda, lbda_b)
     cert = _Certificate(apply, linear, diag, primal_terms, tol, constant)
-    if method == "fista":
-        x, n_iter, converged = _fista(
-            apply,
-            scale,
-            lip,
-            linear,
-            lo,
-            hi,
-            diag,
-            cert,
-            max_iter,
-            check_every,
-        )
-    elif method == "admm":
-        solver = KroneckerSolver(design, lbda, lbda_b)
-        x, n_iter, converged = _admm(
-            solver, linear, lo, hi, diag, cert, max_iter, check_every
-        )
-    else:
-        raise ValueError(f"unknown dual method {method!r}")
+    solver = KroneckerSolver(design, lbda, lbda_b)
+    x, n_iter, converged = _admm(
+        solver, linear, lo, hi, diag, cert, max_iter, check_every
+    )
     if not converged:
         warnings.warn(
-            f"dual solver ({method}) stopped at max_iter={max_iter} with "
+            f"dual solver stopped at max_iter={max_iter} with "
             f"relative gap {cert.gap / max(abs(cert.primal), 1e-12):.2e} and "
             f"constraint violation {cert.violation:.2e}",
             ConvergenceWarning,

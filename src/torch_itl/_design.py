@@ -87,7 +87,3 @@ class Design:
         design.k_x, design.m_theta, design.m_b = k_x, m_theta, m_b
         design.m = m_theta.shape[0]
         return design
-
-    @property
-    def q(self) -> int:
-        return self.m_theta.shape[0]

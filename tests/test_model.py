@@ -1,3 +1,4 @@
+import pytest
 import torch
 
 from torch_itl.kernels import Gaussian
@@ -106,3 +107,59 @@ def test_output_matrix_mixes_coordinates():
     sqrt_a = model._sqrt_a
     torch.testing.assert_close(sqrt_a @ sqrt_a, A)
     torch.testing.assert_close(model(x, thetas), plain(x, thetas) @ sqrt_a)
+
+
+def test_bias_and_its_norm():
+    model = make_model(d=2)
+    thetas = torch.rand(6, dtype=D)
+    m = model.thetas.shape[0]
+    expected = torch.stack(
+        [
+            sum(
+                model.kernel_b(t.reshape(1, 1), model.thetas[j : j + 1])[0, 0]
+                * model.coef_b[j]
+                for j in range(m)
+            )
+            + sum(
+                model.kernel_b.d2(
+                    t.reshape(1, 1), model.thetas_d[l_ : l_ + 1]
+                )[0, 0]
+                * model.coef_b[m + l_]
+                for l_ in range(model.thetas_d.shape[0])
+            )
+            for t in thetas
+        ]
+    )
+    torch.testing.assert_close(model.bias(thetas), expected)
+    mb = anchor_gram(model.kernel_b, model.thetas, model.thetas_d)
+    cb = model.coef_b
+    expected_norm = sum(cb[:, k] @ mb @ cb[:, k] for k in range(2))
+    torch.testing.assert_close(model.sq_norm()[1], expected_norm)
+
+
+def test_bias_is_zero_without_bias_kernel():
+    model = make_model(bias=False)
+    assert (model.bias(torch.rand(3, dtype=D)) == 0).all()
+    assert model.sq_norm()[1] == 0
+
+
+def test_model_validation():
+    with pytest.raises(ValueError, match="coef"):
+        ITLModel(
+            Gaussian(1.0),
+            Gaussian(1.0),
+            torch.rand(4, 1, dtype=D),
+            torch.rand(3, 1, dtype=D),
+            torch.rand(4, 2, 1, dtype=D),
+        )
+    with pytest.raises(ValueError, match="kernel_b"):
+        ITLModel(
+            Gaussian(1.0),
+            Gaussian(1.0),
+            torch.rand(4, 1, dtype=D),
+            torch.rand(3, 1, dtype=D),
+            torch.rand(4, 3, 1, dtype=D),
+            kernel_b=Gaussian(1.0),
+        )
+    with pytest.raises(ValueError, match="semi-definite"):
+        make_model(d=2, A=torch.tensor([[1.0, 0.0], [0.0, -1.0]], dtype=D))
